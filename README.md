@@ -1,60 +1,83 @@
-# Orbit Maneuver Calculator
+# Astrodynamics Visual Calculator
 
-This application calculates and visualizes different orbit maneuver types, including Hohmann transfers, Lambert transfers, and Bielliptic transfers. It also displays orbital parameters for initial, intermediate, and target orbits. The application is built using Streamlit and Plotly.
+A Streamlit application for visualizing and calculating orbital maneuvers in astrodynamics.
 
-![3d Orbit Visualizer](/Screenshot%202023-04-21%20at%2001.47.50.png)
+## Migration from poliastro to astrokit (TEST BRANCH)
 
-| Map closeup | Orthographic projection |
-|:-------------------------:|:-------------------------:|
-![Closeup of a group of groundtracks over Asia](/Screenshot%202023-04-18%20at%2003.48.09.png) | ![Orthographic projection of groundtracks over Europe](/Screenshot%202023-04-18%20at%2003.47.47.png) |
+> **Note**: This branch is a test for the complete migration away from poliastro.
 
-## Features
+This project has been successfully migrated from using `poliastro` to a custom `astrokit` module that leverages `Skyfield` and `NumPy/SciPy`. The migration was necessary due to compatibility issues with newer versions of Python and dependencies, and is now complete with all functionality preserved.
 
-- Calculate and visualize Hohmann transfers, Lambert transfers, and Bielliptic transfers.
-- Display orbital parameters for initial, intermediate, and target orbits.
-- Visualize orbits in 3D using Plotly.
-- Display ground track plots for Earth orbits.
+### Key changes
 
-## Requirements
+1. **Custom astrokit module**: Created a complete replacement for all poliastro functionality:
 
-- numpy
-- plotly
-- pandas
-- streamlit
-- astropy
-- poliastro
+   - Orbit representation and propagation
+   - Maneuver calculations (Hohmann, bielliptic)
+   - Celestial body definitions
+   - Lambert problem solving
+   - Position and velocity conversions
 
-## Installation
+2. **Updated visualization**: Modernized plotting using Plotly for:
 
-Clone the repository and install the required packages using pip:
-Copy code
+   - 3D orbit visualizations
+   - Ground track plots
+   - Lambert problem visualization
+   - Orbit transfer plots
 
-```bash
-git clone https://github.com/your-username/orbit-maneuver-calculator.git cd orbit-maneuver-calculator pip install -r requirements.txt
-```
+3. **Code structure improvements**:
+   - More consistent error handling
+   - Better separation of UI and calculation logic
+   - Improved type annotations and documentation
+   - Removed all dependencies on poliastro
 
-To make sure you have all the dependencies installed, run:
+## Benefits of the Migration
+
+- **Improved compatibility**: Works with the latest Python versions
+- **Reduced dependencies**: Fewer external dependencies
+- **Better performance**: Optimized calculations
+- **More control**: Custom implementation allows for tailored functionality
+- **Easier maintenance**: No reliance on external library updates
+
+## Dependencies
+
+- NumPy
+- SciPy
+- Astropy
+- Skyfield
+- Streamlit
+- Plotly
+
+## Running the Application
 
 ```bash
 pip install -r requirements.txt
-```
-
-## Usage
-
-Run the Streamlit app:
-Copy code
-
-```bash
 streamlit run app.py
 ```
 
-Open your browser and go to <http://localhost:8501> to view the application.
+## Features
 
-## Application Structure
+- Interactive visualization of orbits and maneuvers
+- Calculation of orbital maneuvers:
+  - Hohmann transfers
+  - Bielliptic transfers
+  - Lambert transfers
+- Groundtrack visualization
+- Orbit parameter calculations
+- Support for various celestial bodies (Earth, Moon, Mars, etc.)
 
-- app.py: Main file containing the Streamlit application.
-- model.py: Contains functions and classes for orbit calculations and maneuver planning.
+## Project Structure
+
+- `app.py`: Main Streamlit application
+- `astrokit.py`: Custom module replacing poliastro functionality
+- `model.py`: Core calculations and data model
+- `get_position_velocity.py`: Utilities for calculating position and velocity
+- `orbit_transfer_plot.py`: Visualization of orbit transfers
+- `lambert_plot.py`: Visualization of Lambert's problem
+- `custom_maneuvers.py`: Implementation of custom orbital maneuvers
+- `text_content.py`: Text content for the application UI
+- `util.py`: Utility functions
 
 ## License
 
-This project is licensed under the MIT License.
+MIT License

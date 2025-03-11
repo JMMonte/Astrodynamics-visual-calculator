@@ -1,391 +1,382 @@
+"""
+Orbit Maneuver Calculator - A Streamlit application for visualizing and calculating
+orbital maneuvers in astrodynamics.
+
+This module serves as the main entry point for the Streamlit application and handles
+the user interface, input collection, and calculation of orbital maneuvers including
+Hohmann transfers, Lambert transfers, and Bielliptic transfers.
+
+The app now uses our custom astrokit module for astrodynamics calculations and Plotly
+for interactive visualization of orbits and maneuvers.
+"""
+
 import numpy as np
 import streamlit as st
 from astropy import units as u
 import pandas as pd
-from poliastro.bodies import *
-from poliastro.maneuver import Maneuver
-from poliastro.twobody import Orbit
-from poliastro.util import time_range
-from model import *
-from orbit_transfer_plot import *
-from lambert_plot import *
-from get_position_velocity import *
+from astrokit import iod_lambert
+
+# Use our custom astrokit module for celestial bodies and orbit calculations
+from astrokit import Orbit, Maneuver, BODIES
+from util import time_range, handle_calculation_error
+from model import (
+    configure_page,
+    define_main_attractors,
+    define_maneuver_types,
+    get_mission_epoch,
+    get_orbit_parameters,
+    show_maneuver_data,
+    plotly_orbit_plotter,
+    plot_groundplots,
+    planet_texture,
+    OrbitModel,
+    create_orbit_from_params,
+)
+from orbit_transfer_plot import OrbitTransferPlot
+from lambert_plot import LambertPlot
+from get_position_velocity import GetPositionVectors
+from text_content import ORBIT_EXPLANATIONS
 
 configure_page()
 planets = define_main_attractors()
-maneuver = define_maneuver_types()
-mission_epoch = get_mission_epoch()
+maneuver_types = define_maneuver_types()  # Renamed to avoid conflict
+mission_epoch_global = get_mission_epoch()  # Renamed to avoid conflict
 
 st.title("Orbit maneuver calculator")
-st.write("This app is a work in progress. Please report any issues on the [GitHub repo](https://github.com/JMMonte/Astrodynamics-visual-calculator).")
-st.sidebar.markdown(f'''
-    Mission epoch: {mission_epoch} UTC
-    ''')
-st.info("👈 To get started, open the sidebar on the left and select the main attractor (the body around which the spacecraft will orbit) and the maneuver type. Then, select the initial orbit and the target orbit. The app will calculate the maneuver and display the results.")
+st.write(ORBIT_EXPLANATIONS["intro"])
+st.sidebar.markdown(
+    ORBIT_EXPLANATIONS["mission_epoch"].format(mission_epoch=mission_epoch_global)
+)
+st.info(ORBIT_EXPLANATIONS["info"])
+
 with st.expander("⚠️ Recomended reading before you use this app"):
-    r'''
-    This app is intended to be used by people who have a basic understanding of orbital mechanics. If you are not familiar with the concepts of orbital mechanics, you can check out the [Orbital Mechanics for Engineering Students](http://www.nssc.ac.cn/wxzygx/weixin/201607/P020160718380095698873.pdf) book. This app is based on the [poliastro](https://docs.poliastro.space/en/stable/) library. You can check out the [documentation](https://docs.poliastro.space/en/stable/) for more information about the library.
-    '''
+    st.markdown(ORBIT_EXPLANATIONS["recommended_reading"])
     # First lets explain the difference between the two types of maneuvers: Hohmann and Bielliptic
     st.header("A comparisson between Hohmann and Bielliptic transfers")
-    st.write("There are many types of maneuvers that can be performed in space. The two most common ones are the Hohmann transfer and the Bielliptic transfer. The Hohmann transfer is a maneuver that can be used to transfer from one orbit to another orbit with the same inclination. The Bielliptic transfer is a maneuver that can be used to transfer from one orbit to another orbit with different inclinations. Here's a comparisson between the two types of maneuvers:")
-    orbit_transfer_plot = OrbitTransferPlot()
-    fig_normal = orbit_transfer_plot.plot()
-    fig_zoomed = orbit_transfer_plot.plot_zoomed()
-    fig_zoomed = fig_zoomed.update_layout(title="Hohmann vs bielliptic transfers Zoomed in")
-    column1, column2 = st.columns(2)
-    with column1:
-        st.plotly_chart(fig_normal, use_container_width=True)
-    with column2:
-        st.plotly_chart(fig_zoomed, use_container_width=True)
+    st.write(ORBIT_EXPLANATIONS["hohmann_bielliptic"])
 
-    r'''As you can see, there are scenarios where the Hohmann transfer is more efficient than the Bielliptic transfer and vice versa. The Hohmann transfer is more efficient when the inclination of the target orbit is close to the inclination of the initial orbit. The Bielliptic transfer is more efficient when the inclination of the target orbit is far from the inclination of the initial orbit. The Bielliptic transfer is also more efficient when the target orbit is far from the initial orbit. The Hohmann transfer is more efficient when the target orbit is close to the initial orbit.
-    '''
+    # Create OrbitTransferPlot with the required parameters
+    orbit_transfer_plot = OrbitTransferPlot(
+        r_p1=7000,  # Initial orbit periapsis (km)
+        r_a1=7000,  # Initial orbit apoapsis (km)
+        r_p2=42000,  # Target orbit periapsis (km)
+        r_a2=42000,  # Target orbit apoapsis (km)
+        body_name="Earth",  # Central body
+    )
+
+    # Use the plot_orbits method instead of plot and plot_zoomed
+    fig = orbit_transfer_plot.plot_orbits()
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.markdown(ORBIT_EXPLANATIONS["hohmann_bielliptic_comparison"])
 
     st.header("Lambert's Problem Visualized")
-    r'''
-    The Lambert problem is a special case of the inverse optimal control problem. This means that the problem can be solved by minimizing the cost function:
+    st.markdown(ORBIT_EXPLANATIONS["lambert_problem"])
 
-    $$T = \int_{0}^{1} \sqrt{1 + \dot{r}^2} \, \mathrm{d}t$$
+    # Updated lines for LambertPlot
+    lambert_plot = LambertPlot()
+    lambert_figure = lambert_plot.create_plot()
+    st.plotly_chart(lambert_figure, use_container_width=True)
 
-    where $r$ is the position vector and $\dot{r}$ is the velocity vector.
-    The Lambert's problem is a special case of the inverse optimal control problem. This means that the problem can be solved by minimizing the cost function:
 
-    $$T = \int_{0}^{1} \sqrt{1 + \dot{r}^2} \, \mathrm{d}t$$
+# Main application logic
+@handle_calculation_error
+def calculate_and_display_maneuver(
+    selected_maneuver_type, orbit_initial, model, epoch, central_body
+):
+    """
+    Calculate and display the selected maneuver type.
 
-    where $r$ is the position vector and $\dot{r}$ is the velocity vector.
-    In this plot, the Lambert's problem is solved for different values of the Lambert parameter $\lambda$ and the number of revolutions $M$.
-    The Lambert parameter is defined as:
+    Parameters
+    ----------
+    selected_maneuver_type : str
+        The type of maneuver to calculate
+    orbit_initial : Orbit
+        The initial orbit
+    model : OrbitModel
+        The orbit model to use for calculations
+    epoch : Time
+        The mission epoch
+    central_body : CelestialBody
+        The central body
 
-    $$\lambda = \frac{r_f - r_i}{r_f + r_i}$$
+    Returns
+    -------
+    dict
+        Dictionary of orbits to display
+    tuple
+        Maneuver and delta-v if available, otherwise (None, None)
+    """
+    orbits_dict = {"Initial Orbit": orbit_initial}
+    maneuver_obj = None
+    delta_v = None
 
-    where $r_i$ and $r_f$ are the initial and final position vectors, respectively.
-    The number of revolutions $M$ is the number of times the spacecraft crosses the plane of the orbit.
-    '''
-    # Instantiate the LambertPlot class and create the plot
-    lp = LambertPlot()
-    plot = lp.create_plot()
+    # Get target orbit parameters based on maneuver type
+    target_params = {
+        "Hohmann transfer": {"altitude": 541.0},
+        "Bielliptic transfer": {"altitude": 1500.0},
+        "Lambert transfer": {
+            "altitude": 1221.0,
+            "eccentricity": 0.1,
+            "inclination": 55.0,
+            "raan": 0.0,
+            "argp": 29.0,
+            "nu": 185.0,
+        },
+    }
 
-    # Display the plot in the Streamlit app
-    st.plotly_chart(plot, use_container_width=True)
+    if selected_maneuver_type not in target_params:
+        st.warning("Selected maneuver type not recognized. Using default parameters.")
 
+    # Create target orbit
+    target_orbit_params = get_orbit_parameters(
+        epoch, central_body, "target", **target_params.get(selected_maneuver_type, {})
+    )
+    target_orbit = create_orbit_from_params(model, target_orbit_params)
+    orbits_dict["Target Orbit"] = target_orbit
+
+    # Calculate maneuver based on type
+    if selected_maneuver_type == "Hohmann transfer":
+        maneuver_obj, delta_v = model.calculate_hohmann_transfer(
+            orbit_initial, target_orbit
+        )
+
+        if maneuver_obj is not None:
+            st.write("Maneuver created successfully")
+            impulse_count = (
+                len(maneuver_obj.impulses)
+                if maneuver_obj and hasattr(maneuver_obj, "impulses")
+                else 0
+            )
+            st.write(f"Number of impulses: {impulse_count}")
+        else:
+            st.write("Failed to create maneuver")
+
+    elif selected_maneuver_type == "Bielliptic transfer":
+        # Get intermediate radius
+        r_b = st.number_input(
+            "Intermediate apoapsis radius (km)",
+            min_value=float(max(orbit_initial.a.value, target_orbit.a.value)),
+            value=float(max(orbit_initial.a.value, target_orbit.a.value) * 2.0),
+        )
+
+        maneuver_obj, delta_v = model.calculate_bielliptic_transfer(
+            orbit_initial, target_orbit, r_b
+        )
+
+    elif selected_maneuver_type == "Lambert transfer":
+        # For Lambert, we need time of flight
+        tof = (
+            st.number_input("Time of flight (hours)", min_value=0.1, value=12.0)
+            * u.hour
+        )
+
+        try:
+            r1 = orbit_initial.r
+            r2 = target_orbit.r
+            k = orbit_initial.attractor.k.value
+
+            v1, v2 = iod_lambert(k, r1.value, r2.value, tof.to(u.s).value)
+
+            transfer_orbit = Orbit.from_vectors(
+                orbit_initial.attractor,
+                r1,
+                v1 * u.m / u.s,
+                epoch=orbit_initial.epoch,
+            )
+
+            # Calculate delta-v
+            delta_v1 = np.linalg.norm(v1 - orbit_initial.v.value) * u.m / u.s
+            delta_v2 = np.linalg.norm(v2 - target_orbit.v.value) * u.m / u.s
+            total_delta_v = delta_v1 + delta_v2
+
+            # Add transfer orbit
+            orbits_dict["Lambert Transfer"] = transfer_orbit
+
+            # Display delta-v metrics
+            st.sidebar.metric(
+                "Total ΔV", f"{total_delta_v.to(u.km / u.s).value:.2f} km/s"
+            )
+            st.sidebar.metric("Initial ΔV", f"{delta_v1.to(u.km / u.s).value:.2f} km/s")
+            st.sidebar.metric("Final ΔV", f"{delta_v2.to(u.km / u.s).value:.2f} km/s")
+        except (
+            ValueError,
+            AttributeError,
+            TypeError,
+            ArithmeticError,
+            IndexError,
+        ) as e:
+            st.error(f"Error calculating Lambert transfer: {e}")
+
+    # Apply maneuver to get transfer orbit (for Hohmann and Bielliptic)
+    if (
+        selected_maneuver_type in ["Hohmann transfer", "Bielliptic transfer"]
+        and maneuver_obj is not None
+    ):
+        try:
+            transfer_orbit = orbit_initial.apply_maneuver(maneuver_obj)
+            if transfer_orbit is not None:
+                st.write("Transfer orbit created successfully")
+                orbits_dict["Transfer Orbit"] = transfer_orbit
+        except (ValueError, AttributeError, TypeError) as e:
+            st.error(f"Error creating transfer orbit: {e}")
+            st.write(
+                f"Maneuver details: {maneuver_obj.__dict__ if hasattr(maneuver_obj, '__dict__') else 'No details available'}"
+            )
+
+    # Show maneuver data if available (for Hohmann and Bielliptic)
+    if (
+        maneuver_obj is not None
+        and delta_v is not None
+        and selected_maneuver_type != "Lambert transfer"
+    ):
+        show_maneuver_data(maneuver_obj, delta_v)
+
+    return orbits_dict, (maneuver_obj, delta_v)
+
+
+# Add a helper function for orbit visualization
+@handle_calculation_error
+def visualize_orbits(orbits_dict, central_body, selected_maneuver_type, orbit_initial):
+    """
+    Visualize orbits using plotly_orbit_plotter.
+
+    Parameters
+    ----------
+    orbits_dict : dict
+        Dictionary of orbits to visualize
+    central_body : CelestialBody
+        The central body
+    selected_maneuver_type : str
+        The type of maneuver
+    orbit_initial : Orbit
+        The initial orbit
+
+    Returns
+    -------
+    None
+    """
+    # Generate a safe title that handles None values
+    title = selected_maneuver_type
+    if orbit_initial is not None and "Target Orbit" in orbits_dict:
+        try:
+            target_orbit = orbits_dict["Target Orbit"]
+            title = f"{selected_maneuver_type} from {orbit_initial.a.to(u.km).value:.1f} km to {target_orbit.a.to(u.km).value:.1f} km"
+        except AttributeError:
+            # Use basic title if there's an issue accessing attributes
+            pass
+
+    # Plot orbits
+    fig = plotly_orbit_plotter(
+        orbits=orbits_dict,
+        attractor=central_body,
+        title=title,
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+    # Display orbit details in sidebar
+    with st.sidebar:
+        st.subheader("Orbit Details")
+
+        # Show orbit details
+        for name, orbit in orbits_dict.items():
+            # Skip if orbit is None
+            if orbit is None:
+                continue
+
+            with st.expander(
+                f"{name} Details", expanded=True if name == "Initial Orbit" else False
+            ):
+                try:
+                    details = {
+                        "Semi-major axis": f"{orbit.a.to(u.km).value:.2f} km",
+                        "Eccentricity": f"{orbit.ecc:.4f}",
+                        "Inclination": f"{orbit.inc.to(u.deg).value:.2f}°",
+                        "Period": f"{orbit.period.to(u.minute).value:.2f} minutes",
+                    }
+
+                    # Display each property, skipping any that cause errors
+                    for property_name, property_value in details.items():
+                        try:
+                            st.markdown(f"**{property_name}**: {property_value}")
+                        except (AttributeError, ValueError, TypeError):
+                            pass
+
+                except (
+                    ValueError,
+                    AttributeError,
+                    TypeError,
+                    KeyError,
+                    IndexError,
+                ) as e:
+                    st.warning(f"Unable to display some orbit properties: {e}")
+
+                # Show velocity at current position
+                st.markdown(
+                    f"**Current velocity**: {(np.linalg.norm(orbit.v.value) / 1000):.2f} km/s"
+                )
+
+                # Show energy
+                st.markdown(
+                    f"**Specific orbital energy**: {orbit.energy.value:.2e} J/kg"
+                )
 
 
 with st.sidebar:
     st.subheader("Maneuver planner")
-    attractor_select = st.selectbox("Select the main attractor", list(planets.keys()))
-    attractor = planets[attractor_select]
-    maneuver_type = st.selectbox("Select the maneuver type", list(maneuver.keys()))
+
+    # Simplified celestial body selection with standard dropdown
+    st.markdown("### 🪐 Celestial Body Selection")
+
+    # Get planet names
+    planet_names = list(planets.keys())
+
+    # Use standard dropdown for attractor selection
+    attractor_name = st.selectbox(
+        "Select the main attractor:",
+        options=planet_names,
+        index=planet_names.index("Earth") if "Earth" in planet_names else 0,
+        key="attractor_select",
+    )
+
+    # Map selected attractor to the appropriate body
+    attractor = planets[attractor_name]
+
+    # Create orbit model and set attractor
+    orbit_model = OrbitModel()
+    orbit_model.set_attractor(attractor_name)
+
+    # Show a divider for better organization
+    st.markdown("---")
+
+    maneuver_type = st.selectbox(
+        "Select the maneuver type", list(maneuver_types.keys())
+    )
     with st.expander("Initial orbit details"):
-        initial_orbit = get_orbit_parameters(
-            mission_epoch, attractor, "initial", altitude=342.0
+        initial_orbit_params = get_orbit_parameters(
+            mission_epoch_global, attractor, "initial", altitude=342.0
         )
-        initial_orbit = Orbit.from_classical(
-            initial_orbit[0], # attractor
-            initial_orbit[1], # semi-major axis
-            initial_orbit[2], # eccentricity
-            initial_orbit[3], # inclination
-            initial_orbit[4], # raan
-            initial_orbit[5], # argp
-            initial_orbit[6], # nu
-            initial_orbit[7], # epoch
-        )
+        initial_orbit = create_orbit_from_params(orbit_model, initial_orbit_params)
 
     # Set the final orbit
+    orbits = {}
     with st.expander("Target orbit details"):
-        if maneuver_type == "Hohmann transfer":
-            target_orbit_altitude = st.number_input(
-                "Target orbit apogee altitude (km)", min_value=0.0, value=541.0
-            )
-            target_orbit_radius = (target_orbit_altitude * u.km) + attractor.R.to(u.km) #true for circular orbits
-            maneuver = Maneuver.hohmann(initial_orbit, target_orbit_radius)
-            transfer_orbit = initial_orbit.apply_maneuver(maneuver, intermediate=True)[0]
-            # get target orbit from the target orbit radius and the remaining initial orbit parameters. must be circular.
-            target_orbit = Orbit.from_classical(
-                attractor,
-                target_orbit_radius,
-                0.0 * u.dimensionless_unscaled,
-                initial_orbit.inc,
-                initial_orbit.raan,
-                initial_orbit.argp,
-                initial_orbit.nu,
-                epoch=mission_epoch + maneuver.get_total_time()
-            )
-            orbits = {"Initial Orbit" : initial_orbit,"Transfer Orbit" : transfer_orbit,"Target Orbit" : target_orbit}
-        elif maneuver_type == "Lambert transfer":
-            target_orbit_epoch_offset = st.sidebar.number_input("Target orbit epoch offset (seconds)", min_value=0.0, value=3600.0)
-            target_orbit = get_orbit_parameters(
-                mission_epoch + target_orbit_epoch_offset * u.s, # Add the time offset here
-                attractor,
-                "target",
-                altitude=1221.0,
-                raan=0.0,
-                argp=29.0,
-                nu=185.0,
-                inclination=55.0
-            )
-            target_orbit = Orbit.from_classical(
-                target_orbit[0], # attractor
-                target_orbit[1], # semi-major axis
-                target_orbit[2] * u.dimensionless_unscaled, # eccentricity
-                target_orbit[3], # inclination
-                target_orbit[4], # raan
-                target_orbit[5], # argp
-                target_orbit[6], # nu
-                target_orbit[7], # epoch
-            )
-            
-            # Add a small perturbation to the initial position vector
-            perturbation_vector = np.random.normal(0, 1e-6, 3) * u.km
-            initial_orbit = initial_orbit.propagate(1 * u.s)
-            initial_orbit.r = initial_orbit.r + perturbation_vector
+        # Calculate and display the selected maneuver
+        orbits, (maneuver, dv) = calculate_and_display_maneuver(
+            maneuver_type, initial_orbit, orbit_model, mission_epoch_global, attractor
+        )
 
-            maneuver = Maneuver.lambert(initial_orbit, target_orbit)
-            transfer_orbit = initial_orbit.apply_maneuver(maneuver, intermediate=True)[0]
-            orbits = {"Initial Orbit" : initial_orbit,"Transfer Orbit" : transfer_orbit,"Target Orbit" : target_orbit}
+st.subheader("Orbit Visualization")
 
+# Call the helper function for visualization
+visualize_orbits(orbits, attractor, maneuver_type, initial_orbit)
 
-        elif maneuver_type == "Bielliptic transfer":
-            # define Altitude of the intermediate orbit
-            intermediate_orbit_altitude = st.number_input(
-                "Intermediate orbit altitude (km)", min_value=0.0, value=8000.0
-            )
-            # Define Final orbital radius
-            target_orbit_altitude = st.number_input(
-                "Target orbit altitude (km)", min_value=0.0, value=2541.0
-            )
-            target_orbit_radius = (target_orbit_altitude * u.km) + attractor.R.to(u.km)
-            # bielliptic maneuver preformes 2 impulses to transfer from one orbit to another. the first impulse is to transfer to an intermediate orbit and the second impulse is to transfer to the target orbit.
-            # let's first calculate the intermediate orbit
-            # get the intermediate orbit radius
-            intermediate_orbit_radius = (
-                intermediate_orbit_altitude * u.km
-            ) + attractor.R.to(u.km)
-            maneuver = Maneuver.bielliptic(
-                initial_orbit, intermediate_orbit_radius, target_orbit_radius
-            )
-            # get the 1st transfer orbit from the first impulse returned from the bielliptci maneuver
-            intermediate_orbit_1 = initial_orbit.apply_maneuver(
-                maneuver, intermediate=True
-            )[0]
-            # get the 2nd transfer orbit from the second impulse returned from the bielliptic maneuver
-            intermediate_orbit_2 = initial_orbit.apply_maneuver(
-                maneuver, intermediate=True
-            )[1]
-            # get the target orbit from the target orbit radius and the remaining initial orbit parameters. must be circular.
-            target_orbit = Orbit.from_classical(
-                attractor,
-                target_orbit_radius,
-                0.0 * u.dimensionless_unscaled,
-                initial_orbit.inc,
-                initial_orbit.raan,
-                initial_orbit.argp,
-                initial_orbit.nu,
-                epoch=mission_epoch + maneuver.get_total_time(),
-            )
-            orbits = {"Initial Orbit" : initial_orbit,"Intermediate Orbit 1" : intermediate_orbit_1,"Intermediate Orbit 2" : intermediate_orbit_2,"Target Orbit" : target_orbit}
-
-if maneuver_type == "Hohmann transfer" or maneuver_type == "Lambert transfer":
-    st.subheader("Maneuver:")
-    col1, col2, col3, col4 = st.columns(4)
-    # display the delta-v of the first impulse
-    # get absolute value of the delta-v of the first impulse
-    # calculate from the vector components
-    impulse1 = np.linalg.norm(maneuver.impulses[0][1])
-    impulse2 = np.linalg.norm(maneuver.impulses[1][1])
-    col1.metric(value=f"{impulse1:.2f}", label="Delta-V1")
-    col2.metric(value=f"{impulse2:.2f}", label="Delta-V2")
-    col3.metric(
-        value=f"{maneuver.get_total_cost().to(u.m / u.s).value:.2f} m/s",
-        label="Total Delta-V",
-    )
-    col4.metric(
-        value=f"{maneuver.get_total_time().to(u.s).value:.2f} s", label="Total travel time"
-    )
-
-elif maneuver_type == "Bielliptic transfer":
-    st.subheader("Maneuver:")
-    impulse1 = np.linalg.norm(maneuver.impulses[0][1])
-    impulse2 = np.linalg.norm(maneuver.impulses[1][1])
-    impulse3 = np.linalg.norm(maneuver.impulses[2][1])
-    col1, col2 = st.columns(2)
-    col1.metric(value=f"{impulse1:.2f}", label="Delta-V1")
-    col2.metric(value=f"{impulse2:.2f}", label="Delta-V2")
-    col1.metric(value=f"{impulse3:.2f}", label="Delta-V3")
-    col2.metric(value=f"{maneuver.get_total_cost().to(u.m/u.s).value:.2f} m/s", label="Total Delta-V")
-
-# Convert orbits into pandas dataframe
-orbits_df = pd.DataFrame(
-    {
-        "Semi-major axis (km)": [orbit.a.to(u.km).value for orbit in orbits.values()],
-        "Eccentricity": [orbit.ecc.value for orbit in orbits.values()],
-        "Periapsis from surface (km)": [(orbit.a.to(u.km).value * (1 - orbit.ecc.value) - attractor.R.to(u.km).value) for orbit in orbits.values()],
-        "Apoapsis from surface (km)": [(orbit.a.to(u.km).value * (1 + orbit.ecc.value) - attractor.R.to(u.km).value) for orbit in orbits.values()],
-        "Inclination (deg)": [orbit.inc.to(u.deg).value for orbit in orbits.values()],
-        "RAAN (deg)": [orbit.raan.to(u.deg).value for orbit in orbits.values()],
-        "Argument of periapsis (deg)": [
-            orbit.argp.to(u.deg).value for orbit in orbits.values()
-        ],
-        "True anomaly (deg)": [orbit.nu.to(u.deg).value for orbit in orbits.values()],
-        "Period (s)": [orbit.period.to(u.s).value for orbit in orbits.values()],
-        "Epoch": [orbit.epoch.iso for orbit in orbits.values()],
-    },
-    index=orbits.keys(),
-)
-# Display the orbits dataframe
-st.dataframe(orbits_df, use_container_width=True)
-show_maneuver_data(maneuver_type)
-# Create an instance of OrbitElements
-initial_orbit_elements = GetPositionVectors(initial_orbit)
-target_orbit_elements = GetPositionVectors(target_orbit)
-
-# Get position and velocity at periapsis of initial orbit (0 degrees true anomaly)
-nu_periapsis_initial = 0 * u.deg
-position_periapsis_initial, velocity_periapsis_initial = initial_orbit_elements.get_position_velocity(nu_periapsis_initial)
-
-# Get position and velocity at apoapsis of initial orbit (180 degrees true anomaly)
-nu_apoapsis_initial = 180 * u.deg
-position_apoapsis_initial, velocity_apoapsis_initial = initial_orbit_elements.get_position_velocity(nu_apoapsis_initial)
-
-# Get position and velocity at periapsis of target orbit (0 degrees true anomaly)
-nu_periapsis_target = 0 * u.deg
-position_periapsis_target, velocity_periapsis_target = target_orbit_elements.get_position_velocity(nu_periapsis_target)
-
-# Get position and velocity at apoapsis of target orbit (180 degrees true anomaly)
-nu_apoapsis_target = 180 * u.deg
-position_apoapsis_target, velocity_apoapsis_target = target_orbit_elements.get_position_velocity(nu_apoapsis_target)
-
-# Calculate absolute velocity at point
-velocity_periapsis_initial_abs = np.linalg.norm(velocity_periapsis_initial)
-velocity_apoapsis_initial_abs = np.linalg.norm(velocity_apoapsis_initial)
-velocity_periapsis_target_abs = np.linalg.norm(velocity_periapsis_target)
-velocity_apoapsis_target_abs = np.linalg.norm(velocity_apoapsis_target)
-
-# add a dataframe with the positions and velocities of the orbits
-df_initial_and_target_positions = pd.DataFrame(
-    {
-        "Periapsis velocity (m/s)": velocity_periapsis_initial_abs.to(u.m / u.s),
-        "Apoapsis velocity (m/s)": velocity_apoapsis_initial_abs.to(u.m / u.s),
-        "Periapsis (x,y,z) (km)": [position_periapsis_initial, position_periapsis_target],
-        "Apoapsis (x,y,z) (km)": [position_apoapsis_initial, position_apoapsis_target],
-    },
-    index=["Initial orbit", "Target orbit"],
-)
-with st.expander("Show positions and velocities of Initial and Target orbits"):
-    st.dataframe(df_initial_and_target_positions, use_container_width=True)
-
-positions = {
-    "I Periapsis": position_periapsis_initial,
-    "I Apoapsis": position_apoapsis_initial,
-    "T Periapsis": position_periapsis_target,
-    "T Apoapsis": position_apoapsis_target,
-}
-
-# Create an instance of transfer orbit OrbitElements
-if maneuver_type == "Hohmann transfer" or maneuver_type == "Lambert transfer":
-    transfer_orbit_elements = GetPositionVectors(transfer_orbit)
-
-    # Get position and velocity at periapsis of transfer orbit (0 degrees true anomaly)
-    nu_periapsis_transfer = 0 * u.deg
-    position_periapsis_transfer, velocity_periapsis_transfer = transfer_orbit_elements.get_position_velocity(nu_periapsis_transfer)
-
-    # Get position and velocity at apoapsis of transfer orbit (180 degrees true anomaly)
-    nu_apoapsis_transfer = 180 * u.deg
-    position_apoapsis_transfer, velocity_apoapsis_transfer = transfer_orbit_elements.get_position_velocity(nu_apoapsis_transfer)
-
-    # Calculate absolute velocity at point
-    velocity_periapsis_transfer_abs = np.linalg.norm(velocity_periapsis_transfer)
-    velocity_apoapsis_transfer_abs = np.linalg.norm(velocity_apoapsis_transfer)
-
-    # add a dataframe with the positions of the periapsis and apoapsis of the transfer orbit
-    df_transfer_orbit_positions = pd.DataFrame(
-        {
-            "Periapsis velocity (m/s)": velocity_periapsis_transfer_abs.to(u.m / u.s),
-            "Apoapsis velocity (m/s)": velocity_apoapsis_transfer_abs.to(u.m / u.s),
-            "Periapsis (x,y,z) (km)": [position_periapsis_transfer],
-            "Apoapsis (x,y,z) (km)": [position_apoapsis_transfer],
-        },
-        index=["Homann Transfer Orbit"],
-    )
-    with st.expander("Show positions and velocities of transfer orbit"):
-        st.dataframe(df_transfer_orbit_positions, use_container_width=True)
-
-    positions.update(
-        {
-            "Trans Periapsis": position_periapsis_transfer,
-            "Trans Apoapsis": position_apoapsis_transfer,
-        }
-    )
-
-elif maneuver_type == "Bielliptic transfer":
-    intermediate_orbit_elements_1 = GetPositionVectors(intermediate_orbit_1)
-    intermediate_orbit_elements_2 = GetPositionVectors(intermediate_orbit_2)
-
-    # Get position and velocity at periapsis of intermediate orbit 1 (0 degrees true anomaly)
-    nu_periapsis_intermediate_1 = 0 * u.deg
-    position_periapsis_intermediate_1, velocity_periapsis_intermediate_1 = intermediate_orbit_elements_1.get_position_velocity(nu_periapsis_intermediate_1)
-
-    # Get position and velocity at apoapsis of intermediate orbit 1 (180 degrees true anomaly)
-    nu_apoapsis_intermediate_1 = 180 * u.deg
-    position_apoapsis_intermediate_1, velocity_apoapsis_intermediate_1 = intermediate_orbit_elements_1.get_position_velocity(nu_apoapsis_intermediate_1)
-
-    # Get position and velocity at periapsis of intermediate orbit 2 (0 degrees true anomaly)
-    nu_periapsis_intermediate_2 = 0 * u.deg
-    position_periapsis_intermediate_2, velocity_periapsis_intermediate_2 = intermediate_orbit_elements_2.get_position_velocity(nu_periapsis_intermediate_2)
-
-    # Get position and velocity at apoapsis of intermediate orbit 2 (180 degrees true anomaly)
-    nu_apoapsis_intermediate_2 = 180 * u.deg
-    position_apoapsis_intermediate_2, velocity_apoapsis_intermediate_2 = intermediate_orbit_elements_2.get_position_velocity(nu_apoapsis_intermediate_2)
-
-    # Calculate absolute velocity at point
-    velocity_periapsis_intermediate_1_abs = np.linalg.norm(velocity_periapsis_intermediate_1)
-    velocity_apoapsis_intermediate_1_abs = np.linalg.norm(velocity_apoapsis_intermediate_1)
-    velocity_periapsis_intermediate_2_abs = np.linalg.norm(velocity_periapsis_intermediate_2)
-    velocity_apoapsis_intermediate_2_abs = np.linalg.norm(velocity_apoapsis_intermediate_2)
-
-    #add a dataframe to show the position vectors of the intermediate orbits
-    df_intermediate_orbits = pd.DataFrame(
-        {
-            "Periapsis velocity (m/s)": [velocity_periapsis_intermediate_1_abs.to(u.m / u.s), velocity_periapsis_intermediate_2_abs.to(u.m / u.s)],
-            "Apoapsis velocity (m/s)": [velocity_apoapsis_intermediate_1_abs.to(u.m / u.s), velocity_apoapsis_intermediate_2_abs.to(u.m / u.s)],
-            "Periapsis (x,y,z)": [position_periapsis_intermediate_1, position_periapsis_intermediate_2],
-            "Apoapsis (x,y,z)": [position_apoapsis_intermediate_1, position_apoapsis_intermediate_2],
-        },
-        index=["Intermediate orbit 1", "Intermediate orbit 2"],
-    )
-    with st.expander("Show positions and velocities of intermediate orbits"):
-        st.dataframe(df_intermediate_orbits, use_container_width=True)
-
-    positions.update(
-        {
-            "Trans1 Periapsis": position_periapsis_intermediate_1,
-            "Trans1 Apoapsis": position_apoapsis_intermediate_1,
-            "Trans2 Periapsis": position_periapsis_intermediate_2,
-            "Trans2 Apoapsis": position_apoapsis_intermediate_2,
-        }
-    )
-
-# plot the orbits using plotly
-st.subheader("Orbits projection:")
-fig1 = plotly_orbit_plotter(
-    orbits.values(),
-    attractor,
-    labels=orbits.keys(),
-    positions=positions
-)
-
-st.plotly_chart(fig1, use_container_width=True)
-
-# plot the orbits using the groundtrack plotter native to poliastro
-if attractor == Earth:
-    # Define the time span for the orbits
-    t_span = time_range(initial_orbit.epoch - 1.5 * u.h, periods=150, end=target_orbit.epoch + 1.5 * u.h)
-
-    # option to select the projection from a complete list of projections
-    st.subheader("Orbits groundtrack:")
-    projection = st.selectbox(f"Select the projection", ['equirectangular', 'mercator', 'orthographic', 'natural earth', 'kavrayskiy7', 'miller', 'robinson', 'eckert4', 'azimuthal equal area', 'azimuthal equidistant', 'conic equal area', 'conic conformal', 'conic equidistant', 'gnomonic', 'stereographic', 'mollweide', 'hammer', 'transverse mercator', 'albers usa', 'winkel tripel', 'aitoff', 'sinusoidal'])
-    resolution = st.selectbox(f"Select the resolution (m)", [110, 50])
-    st.plotly_chart(plot_groundplots(orbits, t_span, projection=projection, title=f"Groundtrack in {projection} projection",resolution=resolution), use_container_width=True)
-
-    # Call the function with the orbits dictionary and the time span
-    st.plotly_chart(plot_groundplots(orbits, t_span, projection="orthographic",title="Groundtrack in Orthographic projection",resolution=resolution), use_container_width=True)
+# Show the ground track if requested
+with st.sidebar:
+    show_groundtrack = st.checkbox("Show Ground Track")
+    if show_groundtrack:
+        # Generate ground track for initial orbit
+        hours = st.slider("Hours to propagate", 1, 24, 6)
+        ground_track = plot_groundplots(initial_orbit, attractor, hours=hours)
+        st.plotly_chart(ground_track, use_container_width=True)
